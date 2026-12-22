@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Aurora · ASCII Magic</title>
+<meta name="claude:search" content="A realistic animated aurora borealis drawn with WebGL over a snowy pine forest and a mirror-like pool, under stars and a crescent moon. The scene first builds itself out of glowing ASCII characters like a magic spell, then dissolves into the realistic version. Tap to switch between ASCII and realistic.">
+<style>
+:root{color-scheme:dark}
+html,body{height:100%;margin:0;background:#05030c;overflow:hidden;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hint{position:fixed;left:0;right:0;bottom:calc(3.2vmin + env(safe-area-inset-bottom,0px));text-align:center;pointer-events:none;
+ font:12px/1.4 ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace;letter-spacing:.18em;text-transform:lowercase;color:#d9ccff;opacity:0;transition:opacity 1.6s;
+ text-shadow:0 0 12px rgba(160,120,255,.8)}
+#hint.on{opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">move to cast  ·  tap to switch</div>
+<script>
+const cv=document.getElementById('c'),gl=cv.getContext('webgl',{antialias:false,alpha:false});
+if(!gl)document.body.textContent='WebGL is not supported in this browser.';
+const Q=new URLSearchParams(location.search);
+
+/* ======================================================= scene (realistic aurora) */
+const VS=`attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
+const SCENE=`precision highp float;
+uniform vec2 res;uniform float t,gain;
+const float RA=.5625,HZ=.305;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*n2(p);p=p*2.03+vec2(5.1,1.3);a*=.5;}return s;}
+mat2 mm2(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
+const mat2 m2=mat2(.95534,.29552,-.29552,.95534);
+float tri(float x){return clamp(abs(fract(x)-.5),.01,.49);}
+vec2 tri2(vec2 p){return vec2(tri(p.x)+tri(p.y),tri(p.y+tri(p.x)));}
+float triNoise(vec2 p,float spd){
+ float z=1.8,z2=2.5,rz=0.;
+ p*=mm2(p.x*.06);
+ vec2 bp=p;
+ for(int i=0;i<5;i++){
+  vec2 dg=tri2(bp*1.85)*.75;
+  dg*=mm2(t*spd);
+  p-=dg/z2;
+  bp*=1.3;z2*=.45;z*=.42;
+  p*=1.21+(rz-1.)*.02;
+  rz+=tri(p.x+tri(p.y))*z;
+  p*=-m2;
+ }
+ return clamp(1./pow(rz*29.,1.3),0.,.55);}
+
+// how much aurora light the ray through this point of the sky collects (curtains seen in perspective)
+float auroraD(vec2 sc,float jit){
+ vec3 ro=vec3(0.,0.,-6.7);
+ vec3 rd=normalize(vec3((sc.x-.5)*RA*1.6,(sc.y-HZ)*1.6,1.));
+ float acc=0.,avg=0.;
+ for(int i=0;i<26;i++){
+  float fi=float(i);
+  float of=.006*jit*smoothstep(0.,15.,fi);
+  float pt=((.8+pow(fi,1.4)*.0026)-ro.y)/(rd.y*2.+.4)-of;
+  vec3 bp=ro+pt*rd;
+  avg=mix(avg,triNoise(bp.zx,.05),.5);
+  acc+=avg*exp2(-fi*.085-2.2)*smoothstep(0.,5.,fi);
+ }
+ acc*=clamp(rd.y*15.+.4,0.,1.);
+ return acc*2.3;}
+
+// where the aurora hangs in the sky (the composition of the reference picture)
+float arcYat(float x){return .40+.30*pow(clamp((x-.27)/.8,0.,1.3),1.15);}
+vec3 auroraColor(vec2 sc,float D){
+ float arcY=arcYat(sc.x);
+ float arcW=.050+.075*clamp((sc.x-.27)/.7,0.,1.2);
+ float rel=(sc.y-arcY)/arcW;
+ // real curtains: a crisp bright lower edge that melts away softly upwards
+ float mArc=exp(-pow(rel/(rel<0.?.50:1.9),2.))*smoothstep(.24,.40,sc.x);
+ vec3 cArc=mix(mix(vec3(1.,.55,.85),vec3(.22,1.,.76),smoothstep(-1.5,-.30,rel)),vec3(.40,.46,1.),smoothstep(.25,2.1,rel));
+ float vy=smoothstep(.40,.60,sc.y)*smoothstep(1.08,.70,sc.y);
+ float mV=exp(-pow((sc.x-(.28+.10*(sc.y-.45)))/.13,2.))*vy*.52;
+ vec3 cV=mix(vec3(.86,.42,1.),vec3(.42,.34,1.),smoothstep(.45,.95,sc.y));
+ float mP=exp(-pow((sc.x-.13)/.065,2.))*smoothstep(.30,.42,sc.y)*smoothstep(.64,.46,sc.y)*.9;
+ vec3 cP=mix(vec3(1.,.40,.62),vec3(.78,.40,1.),smoothstep(.34,.60,sc.y));
+ float mF=exp(-length((sc-vec2(.37,.375))*vec2(1.,.85))/.06);
+ float mFar=exp(-pow((sc.y-.37-.05*(sc.x-.7))/.05,2.))*smoothstep(.75,1.1,sc.x)*.35;
+ vec3 col=cArc*mArc+cV*mV+cP*mP+vec3(1.,.70,.26)*mF+vec3(.9,.45,.75)*mFar;
+ // fine vertical rays, with brightness waves travelling along the curtain
+ float rx=sc.x*150.*RA+sin(sc.y*5.+t*.25)*2.;
+ float rays=.40+1.05*pow(n2(vec2(rx+t*.9,t*.35)),1.8)+.25*pow(n2(vec2(rx*2.3-t*1.3,t*.5+3.)),2.);
+ float wave=.78+.38*sin(sc.x*9.-t*.55+sc.y*4.)*sin(sc.x*3.+t*.21);
+ float core=1.+.75*D*D;
+ vec3 res=col*D*rays*wave*core*1.30*gain;
+ res+=vec3(.88,1.,.96)*pow(max(D-.30,0.),2.)*mArc*rays*.55*gain;     // white-hot core of the brightest rays
+ return res;}
+
+vec3 starLayer(vec2 q,float cell,float thr,float size,float seed){
+ vec2 g=floor(q/cell),f=(fract(q/cell)-.5)*cell;
+ float r=h(g+seed);if(r<thr)return vec3(0.);
+ vec2 o=(vec2(h(g+seed+7.),h(g+seed+13.))-.5)*cell*.8;
+ vec2 d=f-o;
+ float mag=(r-thr)/(1.-thr);
+ float tw=.7+.3*sin(t*(1.4+4.*h(g+3.))+r*60.);
+ float k=exp(-dot(d,d)/(size*size*(.5+1.3*mag)))*(.25+.75*mag)*tw;
+ return mix(vec3(.65,.78,1.),vec3(1.,.85,.7),h(g+seed+21.))*mix(1.,k,.0)*k;}
+
+vec3 skyAt(vec2 sc,float jit){
+ vec3 top=vec3(.055,.036,.140),mid=vec3(.150,.090,.285),low=vec3(.330,.190,.400);
+ vec3 c=mix(low,mid,smoothstep(.28,.62,sc.y));c=mix(c,top,smoothstep(.55,1.,sc.y));
+ float hg=exp(-pow((sc.y-.325)/.075,2.));
+ float hx=.30+.70*exp(-pow((sc.x-.45)/.38,2.));
+ c+=vec3(1.,.46,.34)*hg*hx*.62;
+ c+=vec3(.9,.4,.7)*exp(-pow((sc.y-.385)/.10,2.))*.20*smoothstep(.45,1.2,sc.x);
+ // aurora
+ float D=auroraD(sc,jit);
+ vec3 au=auroraColor(sc,D);
+ c+=au;
+ float haze=dot(au,vec3(.33));
+ // stars (kept out of the bright parts)
+ vec2 q=vec2(sc.x*RA,sc.y)*vec2(1.,1.);
+ vec3 st=starLayer(q*150.,1.,.945,.14,11.)*.8+starLayer(q*62.,1.,.955,.17,23.)*1.1+starLayer(q*28.,1.,.975,.20,37.)*1.5;
+ c+=st*smoothstep(.34,.58,sc.y)*(1.-clamp(haze*1.8+hg*hx*.9,0.,.92));
+ // shooting stars
+ {float cyc=floor(t/6.5),u=fract(t/6.5)/.14;
+  if(u<1.&&h(vec2(cyc,9.))>.25){
+   vec2 st0=vec2(.15+.7*h(vec2(cyc,1.)),.70+.25*h(vec2(cyc,2.)));
+   vec2 dir=normalize(vec2(-.62,-.30));
+   vec2 hd=st0+dir*u*.42*vec2(1./RA,1.)*.62;
+   vec2 rl=(sc-hd)*vec2(RA,1.);float al=dot(rl,dir),pe=abs(rl.x*dir.y-rl.y*dir.x);
+   float tr=step(al,0.)*step(-.16,al)*(1.+al/.16);
+   c+=vec3(.85,.93,1.)*(exp(-pe*pe/.000012)*tr+exp(-dot(rl,rl)/.00004))*sin(u*3.14159)*1.3*smoothstep(.45,.6,sc.y);}}
+ // thin crescent moon
+ vec2 mq=(sc-vec2(.332,.586))*vec2(RA,1.);
+ float d1=length(mq),d2=length(mq-vec2(.0075,.0045));
+ float cres=smoothstep(.0155,.0145,d1)*(1.-smoothstep(.0142,.0132,d2));
+ c+=vec3(.95,.93,1.)*cres*1.6+vec3(.5,.45,.8)*exp(-d1*70.)*.20;
+ return c;}
+
+// pine silhouette: tiers of branches narrowing to the tip
+float pine(vec2 sc,float cx,float H,float W){
+ float yy=(sc.y-.298)/H;if(yy<0.||yy>1.)return 0.;
+ float dx=abs(sc.x-cx)*RA;
+ float saw=.58+.42*fract(yy*11.+cx*7.);
+ float w=W*pow(1.-yy,.95)*saw+.0016;
+ return smoothstep(w+.0012,w-.0012,dx);}
+float treeMask(vec2 sc){
+ float x=sc.x;
+ float m=0.;
+ // dense low forest band (small conifers)
+ float fm=smoothstep(.28,.55,fbm(vec2(x*5.,3.)));
+ float band=0.;
+ for(int k=0;k<2;k++){
+  float fk=float(k),cw=.0105+.007*fk,xx=x+fk*.31*cw;
+  float id=floor(xx/cw),fx=fract(xx/cw);
+  float th=.008+(.026+.012*fk)*h(vec2(id,1.+fk))*(.30+.70*fm);
+  float prof=1.-abs(fx*2.-1.);
+  prof=pow(prof,1.45)*(.80+.20*fract(prof*5.+id));
+  band=max(band,step(sc.y,.309+th*prof));
+ }
+ m=max(m,band*step(.295,sc.y));
+ // tall pines, placed like the reference picture
+ m=max(m,pine(sc,.535,.118,.020));
+ m=max(m,pine(sc,.700,.098,.018));
+ m=max(m,pine(sc,.772,.092,.020));
+ m=max(m,pine(sc,.955,.086,.018));
+ m=max(m,pine(sc,.862,.050,.012));
+ m=max(m,pine(sc,.600,.062,.012));
+ m=max(m,pine(sc,.645,.072,.012));
+ m=max(m,pine(sc,.455,.040,.010));
+ m=max(m,pine(sc,.060,.050,.011));
+ m=max(m,pine(sc,.215,.038,.010));
+ m=max(m,pine(sc,1.04,.100,.020));m=max(m,pine(sc,-.04,.060,.014));
+ // bare birches left of centre
+ float bare=smoothstep(.70,.78,fbm(vec2(x*110.*RA,sc.y*60.)))*smoothstep(.372,.330,sc.y)*smoothstep(.27,.31,x)*smoothstep(.47,.42,x)*step(.30,sc.y);
+ m=max(m,bare);
+ return m;}
+
+/* ---------------------------------------------------- the lake */
+// signed distance to the shoreline (negative = water): an organic, winding lake that widens towards
+// the viewer, with a bay on the left that merges smoothly into it
+float waterD(vec2 sc){
+ float x=sc.x,y=sc.y;
+ float nA=fbm(vec2(x*3.+2.,y*8.))-.5;                    // broad wobble of the outline
+ float nB=fbm(vec2(x*7.,y*14.)+8.)-.5;
+ float nC=fbm(vec2(x*18.,y*40.)+3.)-.5;                  // small bumps along the bank
+ x+=nA*.08;y+=nB*.02;                                    // gentle warp so the banks are not ruler-straight
+ float xc=.50+.03*sin(y*12.+.6);
+ float dx=x-xc;
+ // V shape: narrow at the far shore, opening wider and wider towards the viewer (a little concave, like perspective)
+ float u=clamp((.295-y)/.295,0.,1.);
+ float hw=.06+.69*pow(u,1.25);
+ float side=mix(1.+.10*sin(y*11.+1.),.95+.09*sin(y*9.+3.),step(0.,dx));   // left and right banks differ
+ return abs(dx)-hw*side+nC*.012+nA*.03;}
+
+// ripple displacement of the mirrored image: perspective-correct (fine and calm far away, broad and lively near),
+// stretched sideways so reflections break into soft horizontal streaks
+vec2 rippleOff(vec2 sc,float yd,float ph){
+ float zz=1./(yd+.035);
+ vec2 rp=vec2((sc.x-.5)*zz*1.8+ph*3.1,zz*1.3+ph*1.7);
+ float w1=fbm(rp+vec2(t*.10,t*.28));
+ float w2=n2(rp*vec2(2.4,1.8)-vec2(t*.18,t*.5)+7.);
+ float rip=(w1-.5)+.5*(w2-.5);
+ float amp=.0012+.0085*smoothstep(0.,.25,yd);
+ float sx=n2(rp*1.7+vec2(9.,t*.15))-.5;
+ return vec2(sx*amp*.9,rip*amp*2.);}
+
+void main(){
+ vec2 uv=gl_FragCoord.xy/res;float A=res.x/res.y;
+ vec2 sc=vec2(.5+(uv.x-.5)*A/RA,uv.y);
+ float jit=h(gl_FragCoord.xy+fract(t)*20.);
+ vec3 tcol=vec3(.014,.010,.030);
+ vec3 col;
+ if(sc.y>=.295){
+  col=skyAt(sc,jit);
+  col=mix(col,tcol,treeMask(sc));
+ } else {
+  float d=waterD(sc);
+  float wm=smoothstep(.0045,-.0045,d);                    // water mask
+  // snow: soft drifts that get finer towards the horizon (perspective), lit from the glow behind the trees
+  float z=1./(.325-sc.y);
+  float df=smoothstep(26.,9.,z);                          // far snow: fewer details, no streaks
+  vec2 gp=vec2((sc.x-.5)*z*2.6,z*1.0);
+  float b1=fbm(gp*.85),b2=fbm(gp*.85+vec2(.10,.08));
+  float lit=mix(.60,clamp(.58+(b2-b1)*10.,0.,1.),df);
+  b1=mix(.5,b1,df);
+  vec3 snow=mix(vec3(.28,.26,.48),vec3(.70,.66,.92),lit*(.60+.40*b1));
+  snow=mix(snow,vec3(.60,.56,.82),.22);
+  float glow=exp(-pow((sc.y-.29)/.05,2.))*(.35+.65*exp(-pow((sc.x-.45)/.4,2.)));
+  snow+=vec3(.50,.26,.26)*glow*.5;
+  snow*=1.-.30*smoothstep(.285,.262,sc.y);
+  snow+=auroraColor(vec2(sc.x,arcYat(sc.x)),.55)*.08*(.5+.5*b1);
+  float gl=pow(h(floor(sc.xy*vec2(300.,600.))+floor(t*1.5)),70.);
+  snow+=vec3(.9,.9,1.)*gl*.5;
+  // the bank: damp, shadowed snow right at the water, a softly lit rounded lip a little further back
+  float outside=1.-wm;
+  snow*=1.-.40*smoothstep(.022,.002,d)*outside;
+  snow+=vec3(.16,.14,.26)*exp(-pow((d-.030)/.012,2.))*outside*.8;
+  col=snow;
+  if(wm>.002){
+   float yd=.295-sc.y;
+   // two slightly different ripple phases averaged: a soft, shimmering mirror instead of hard stripes
+   vec2 o1=rippleOff(sc,yd,0.),o2=rippleOff(sc,yd,1.);
+   vec2 s1=vec2(sc.x+o1.x,.295+yd+o1.y),s2=vec2(sc.x+o2.x,.295+yd+o2.y);
+   vec3 r1=skyAt(s1,jit);r1=mix(r1,tcol,treeMask(s1));
+   vec3 r2=skyAt(s2,1.-jit);r2=mix(r2,tcol,treeMask(s2));
+   vec3 refl=(r1+r2)*.5;
+   float depth=smoothstep(0.,-.07,d);                     // 0 at the bank, 1 in open water
+   float fres=mix(.95,.50,smoothstep(0.,.28,yd));          // stronger mirror at grazing angles
+   fres*=mix(.55,1.,depth);                               // shallow edge: less mirror, more bottom
+   vec3 deep=mix(vec3(.050,.055,.100),vec3(.028,.020,.070),depth);
+   vec3 water=deep+refl*fres*.85;
+   // calm and wind-ruffled patches
+   float pat=fbm(vec2(sc.x*3.,yd*16.)+t*.03);
+   water*=.88+.26*pat+.35*(o1.y+o2.y);
+   water*=1.-.25*smoothstep(0.,.3,yd);
+   // thin ragged shore ice and frost along the bank
+   float rn=fbm(vec2(sc.x*60.,sc.y*160.));
+   float iceW=.006+.030*smoothstep(.30,.75,rn);
+   float ice=smoothstep(-iceW,-iceW*.3,d);
+   water=mix(water,snow*.9,ice*.6);
+   col=mix(snow,water,wm);
+  }
+ }
+ gl_FragColor=vec4(col,1.);}`;
+
+/* ======================================================= display: realistic + ASCII magic */
+const DISP=`precision highp float;
+uniform sampler2D scn,atl;uniform vec2 res,cell;uniform float t,uM,uP,N;uniform vec3 wand[8];uniform vec3 burst;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+// glow of the magic wand trail + the expanding ring from a tap, at a point of the screen
+float magicAt(vec2 uv){
+ float asp=res.x/res.y,g=0.;
+ for(int i=0;i<8;i++){vec2 d=(uv-wand[i].xy)*vec2(asp,1.);g+=exp(-dot(d,d)/.0016)*wand[i].z;}
+ if(burst.z<1.4){vec2 d=(uv-burst.xy)*vec2(asp,1.);float r=burst.z*.62;
+  g+=exp(-pow((length(d)-r)/.022,2.))*(1.-burst.z/1.4)*1.4;}
+ return g;}
+vec3 real(vec2 uv,vec2 fc){
+ vec3 c=texture2D(scn,uv).rgb;
+ vec3 b=vec3(0.);
+ for(int i=0;i<8;i++){float a=float(i)*.7854;vec2 o=vec2(cos(a),sin(a));
+  b+=texture2D(scn,uv+o*vec2(.006,.006*res.x/res.y)).rgb+texture2D(scn,uv+o*vec2(.018,.018*res.x/res.y)).rgb*.7;}
+ c+=b/13.6*.42;
+ float mg=magicAt(uv);
+ c+=vec3(.45,.75,1.)*mg*.28+vec3(1.)*pow(mg,3.)*.15;
+ // drifting diamond dust
+ for(int i=0;i<22;i++){float fi=float(i);
+  vec2 pp=vec2(fract(h(vec2(fi,4.))+sin(t*.3+fi)*.02),fract(h(vec2(fi,5.))-t*(.012+.02*h(vec2(fi,6.)))));
+  vec2 dd=(uv-pp)*vec2(res.x/res.y,1.);c+=vec3(.8,.9,1.)*exp(-dot(dd,dd)/.000006)*(.35+.35*sin(t*2.+fi*5.))*.5;}
+ c=c/(1.+.12*c);c=pow(max(c,0.),vec3(.96));
+ vec2 v=uv-.5;c*=1.-.62*dot(v,v);
+ c+=(h(fc+fract(t)*37.)-.5)*.022;
+ return c;}
+void main(){
+ vec2 fc=gl_FragCoord.xy;vec2 uv=fc/res;
+ vec3 R=real(uv,fc);
+ if(uM>=.999){gl_FragColor=vec4(R,1.);return;}
+ vec2 id=floor(fc/cell);
+ vec2 cu=(id+.5)*cell/res;
+ vec2 st=cell/res*.30;
+ vec3 s=(texture2D(scn,cu).rgb*2.+texture2D(scn,cu+vec2(st.x,0.)).rgb+texture2D(scn,cu-vec2(st.x,0.)).rgb+texture2D(scn,cu+vec2(0.,st.y)).rgb+texture2D(scn,cu-vec2(0.,st.y)).rgb)/6.;
+ float lum=dot(s,vec3(.3,.59,.11));
+ float lv=clamp(pow(lum*1.5,.95)+(h(id)-.5)*.045,0.,.999);
+ float idx=floor(lv*N);
+ // the spell: ground first, then up through the sky, the bright aurora last
+ float order=.42*cu.y+.30*h(id+2.)+.28*smoothstep(.10,.55,lum);
+ float wg=magicAt(cu);
+ float q=uP-order+wg*1.6;
+ vec3 bg=s*.065;
+ vec3 col=bg;float cov=0.;
+ if(q>=0.){
+  float gi=idx;vec3 gc;float boost=1.;
+  if(q<.07){gi=floor(h(id+floor(t*14.))*N);gc=mix(vec3(.35,.8,1.),vec3(1.),h(id))*.95;}
+  else if(q<.115){gc=vec3(1.1,1.05,1.2);}
+  else{
+   float fl=h(id+floor(t*3.));
+   if(fl>.982)gi=clamp(idx+(h(id+7.)>.5?1.:-1.),0.,N-1.);
+   float sat=max(max(s.r,s.g),s.b)+.001;
+   gc=s/sat*(.55+1.3*pow(sat,.65));
+   gc*=.82+.30*sin(t*1.8+h(id)*6.28);
+   if(wg>.06){gi=floor(mix(idx,floor(h(id+floor(t*18.))*N),clamp(wg*1.4,0.,.85)));gc=mix(gc,vec3(.55,.9,1.),clamp(wg,0.,1.))*(1.+wg*1.2);}
+  }
+  // falling glitter: a few characters of snow drift down through the picture
+  if(q>.12){float sp=2.0+4.*h(vec2(id.x,5.)),yy=id.y+t*sp;
+   if(h(vec2(id.x,floor(yy)))>.986){gi=mix(gi,12.,1.);gc=vec3(.80,.92,1.)*(.75+.25*sin(t*3.+id.x));}}
+  vec2 lc=fract(fc/cell);
+  cov=texture2D(atl,vec2((gi+lc.x*.92+.04)/N,1.-lc.y)).a;
+  col=bg+gc*cov*1.35;
+ }
+ float hh=h(id+vec2(3.7,9.1));
+ float d=smoothstep(hh-.20,hh+.20,uM*1.40-.20);
+ gl_FragColor=vec4(mix(col,R,d),1.);}`;
+
+function sh(ty,s){const o=gl.createShader(ty);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(o));return o}
+function prog(f){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,VS));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);return p}
+const PS=prog(SCENE),PD=prog(DISP);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+function setup(p){gl.useProgram(p);const l=gl.getAttribLocation(p,'p');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0)}
+const loc=(p,n)=>gl.getUniformLocation(p,n);
+
+/* glyph atlas: dark -> bright ramp */
+const RAMP=" .`'^,:;~-=+*oxO#%@";
+const N=RAMP.length,GW=34,GH=60;
+const ac=document.createElement('canvas');ac.width=N*GW;ac.height=GH;const ax=ac.getContext('2d');
+ax.fillStyle='#fff';ax.textAlign='center';ax.textBaseline='middle';
+ax.font='bold 50px ui-monospace,Menlo,Consolas,"DejaVu Sans Mono","Courier New",monospace';
+for(let i=0;i<N;i++)ax.fillText(RAMP[i],i*GW+GW/2,GH/2+3);
+function mkTex(unit,src,filter){const x=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,x);
+ if(src)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
+ [[gl.TEXTURE_MIN_FILTER,filter],[gl.TEXTURE_MAG_FILTER,filter],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]].forEach(a=>gl.texParameteri(gl.TEXTURE_2D,a[0],a[1]));return x}
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+mkTex(1,ac,gl.LINEAR);
+
+/* scene render target */
+let sceneTex,fbo,SW=0,SH=0,dpr=1,qs=.62;
+function resize(){
+ dpr=Math.min(window.devicePixelRatio||1,1.25);
+ cv.width=Math.round(innerWidth*dpr);cv.height=Math.round(innerHeight*dpr);
+ SW=Math.round(cv.width*qs);SH=Math.round(cv.height*qs);
+ gl.activeTexture(gl.TEXTURE0);
+ if(sceneTex)gl.deleteTexture(sceneTex);
+ sceneTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,sceneTex);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,SW,SH,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+ [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]].forEach(a=>gl.texParameteri(gl.TEXTURE_2D,a[0],a[1]));
+ if(!fbo)fbo=gl.createFramebuffer();
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,sceneTex,0);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+}
+addEventListener('resize',resize);resize();
+
+/* ======================================================= the show */
+const BUILD=10,HOLD=9,MORPH=3.6;                 // seconds: spell builds, ascii lives, then it dissolves into reality
+const fixedT=Q.has('t')?parseFloat(Q.get('t')):null;
+let T=fixedT||0,last=0,uP=Q.has('up')?parseFloat(Q.get('up')):0,uM=Q.has('um')?parseFloat(Q.get('um')):0;
+let target=Q.has('um')?uM:0,auto=!Q.has('um')&&!Q.has('up'),clock=0;
+const hint=document.getElementById('hint');
+setTimeout(()=>hint.classList.add('on'),BUILD*1000+800);setTimeout(()=>hint.classList.remove('on'),BUILD*1000+8800);
+function toggle(){auto=false;target=target>.5?0:1;if(target===0)uP=Math.max(uP,1.3);hint.classList.remove('on')}
+const wandArr=new Float32Array(24);let trail=[],burstV=[.5,.5,99],pd=null;
+const uvOf=e=>[e.clientX/innerWidth,1-e.clientY/innerHeight];
+addEventListener('pointerdown',e=>{pd={x:e.clientX,y:e.clientY,t:performance.now(),moved:0}});
+addEventListener('pointermove',e=>{const u=uvOf(e);trail.push({x:u[0],y:u[1],t:performance.now()});if(trail.length>48)trail.shift();if(pd)pd.moved=Math.max(pd.moved,Math.hypot(e.clientX-pd.x,e.clientY-pd.y))});
+addEventListener('pointerup',e=>{if(pd&&pd.moved<10&&performance.now()-pd.t<450){const u=uvOf(e);burstV=[u[0],u[1],0];toggle()}pd=null});
+addEventListener('keydown',e=>{if(e.key===' '||e.key==='a'||e.key==='A')toggle();if(e.key==='r'||e.key==='R'){uP=0;uM=0;target=0;clock=0;auto=true}});
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+if(still&&!Q.has('um')){uP=1.3;uM=1;target=1;auto=false}
+const uS={res:loc(PS,'res'),t:loc(PS,'t'),gain:loc(PS,'gain')};
+const uD={wand:loc(PD,'wand'),burst:loc(PD,'burst'),scn:loc(PD,'scn'),atl:loc(PD,'atl'),res:loc(PD,'res'),cell:loc(PD,'cell'),t:loc(PD,'t'),uM:loc(PD,'uM'),uP:loc(PD,'uP'),N:loc(PD,'N')};
+let accT=0,accN=0;
+function frame(ms){
+ const dt=Math.min(.05,(ms-last)/1000);last=ms;
+ // slower device? quietly lower the scene resolution so it stays smooth
+ accT+=dt;accN++;if(accN>=50){if(accT/accN>.034&&qs>.34){qs*=.84;resize()}accT=0;accN=0}
+ if(fixedT===null)T+=dt;
+ clock+=dt;
+ if(uP<1.3&&(Q.has('up')?false:true))uP=Math.min(1.3,uP+dt*1.3/BUILD);
+ if(auto&&clock>BUILD+HOLD)target=1;
+ const sp=dt/MORPH;uM+=Math.sign(target-uM)*Math.min(Math.abs(target-uM),sp);
+ const gain=1.0+.18*Math.sin(T*.21)+.10*Math.sin(T*.57+1.3)+.5*Math.exp(-Math.pow(((T%34)/34-.72)/.07,2));
+ burstV[2]+=dt;
+ const now=performance.now();wandArr.fill(0);
+ for(let i=0;i<8;i++){const p=trail[trail.length-1-i*3];if(!p)break;wandArr[i*3]=p.x;wandArr[i*3+1]=p.y;wandArr[i*3+2]=Math.max(0,1-(now-p.t)/750)}
+ if(Q.has('wx')){wandArr[0]=parseFloat(Q.get('wx'));wandArr[1]=parseFloat(Q.get('wy'));wandArr[2]=1}
+ // 1) the realistic scene into the offscreen texture
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.viewport(0,0,SW,SH);
+ setup(PS);gl.uniform2f(uS.res,SW,SH);gl.uniform1f(uS.t,T);gl.uniform1f(uS.gain,gain);
+ gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+ // 2) show it: realistic, or built out of glowing characters
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cv.width,cv.height);
+ setup(PD);
+ const ch=Math.max(9,Math.round(cv.height/100)),cw=Math.round(ch*.58);
+ gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,sceneTex);
+ gl.uniform1i(uD.scn,0);gl.uniform1i(uD.atl,1);
+ gl.uniform2f(uD.res,cv.width,cv.height);gl.uniform2f(uD.cell,cw,ch);gl.uniform1f(uD.t,T);gl.uniform1f(uD.uM,uM);gl.uniform1f(uD.uP,uP);gl.uniform1f(uD.N,N);gl.uniform3fv(uD.wand,wandArr);gl.uniform3f(uD.burst,burstV[0],burstV[1],burstV[2]);
+ gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+ if(fixedT===null&&!Q.has('freeze'))requestAnimationFrame(frame);
+}
+requestAnimationFrame(ms=>{last=ms;frame(ms)});
+</script>
+</body>
+</html>
